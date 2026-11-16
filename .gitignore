@@ -10,3 +10,7 @@ __pycache__/
 # 기타
 .DS_Store
 *.tar.gz
+
+# 개인 문서 (README 외 md 는 GitHub 에 올리지 않음)
+*.md
+!README.md

@@ -18,8 +18,6 @@
 - Gazebo Fortress (`ros_gz`)
 
 ## 진행 상황
-전체 단계는 [PLAN.md](PLAN.md)를 참고하세요.
-
 - [x] 1단계: Gazebo 시뮬레이션 환경 (통제 구역 월드 + 로봇 모델)
 - [x] 2단계: SLAM 기준 지도 작성
 - [x] 3단계: Nav2 자율주행
