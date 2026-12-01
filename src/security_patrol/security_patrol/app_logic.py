@@ -179,15 +179,30 @@ def load_course(path):
         with open(path, encoding='utf-8') as f:
             cfg = yaml.safe_load(f)
         patrol = cfg['patrol']
-        points = [{'name': str(p['name']), 'x': round(float(p['x']), 3), 'y': round(float(p['y']), 3)}
-                  for p in patrol['checkpoints']]
-    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
+        # 시간 주행 코스: drive: [[속도 비율 -1~1, 초], ...] (지도·위치추정 없이 앞뒤로만 움직이는 시연용)
+        drive = [[max(-1.0, min(1.0, float(r))), max(0.0, min(60.0, float(t)))]
+                 for r, t in patrol.get('drive') or []][:10]
+        points = [] if drive else [{'name': str(p['name']), 'x': round(float(p['x']), 3), 'y': round(float(p['y']), 3)}
+                                   for p in patrol['checkpoints']]
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError, AttributeError):
         return None
-    if not points:
+    if not points and not drive:
         return None
     stem = os.path.splitext(os.path.basename(path))[0]
-    return {'name': str(patrol.get('name') or stem.replace('_', ' ')),
-            'dwell': float(patrol.get('dwell_time', 2.0)), 'points': points}
+    course = {'name': str(patrol.get('name') or stem.replace('_', ' ')),
+              'dwell': float(patrol.get('dwell_time', 2.0)), 'points': points}
+    if drive:
+        course['drive'] = drive
+    return course
+
+
+def drive_script_step(steps, elapsed):
+    """시간 주행 코스에서 지금 단계: (단계 번호, 속도 비율, 남은 초). 다 끝나면 None."""
+    for i, (ratio, seconds) in enumerate(steps):
+        if elapsed < seconds:
+            return i, ratio, seconds - elapsed
+        elapsed -= seconds
+    return None
 
 
 def list_courses(dirs):

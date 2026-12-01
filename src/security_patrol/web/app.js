@@ -556,7 +556,8 @@ function renderCourses(disabled) {
     b.className = 'course' + (c.id === state.selectedCourse ? ' on' : '');
     b.disabled = disabled;
     const name = document.createElement('b'); name.textContent = c.name;
-    const info = document.createElement('span'); info.textContent = `지점 ${c.points.length}개 · ${c.dwell}초 감시`;
+    const info = document.createElement('span'); info.textContent = c.drive ? `앞뒤 시간 주행 · ${c.drive.reduce((t, d) => t + d[1], 0)}초`
+      : `지점 ${c.points.length}개 · ${c.dwell}초 감시`;
     b.append(name, info);
     b.addEventListener('click', () => {
       state.selectedCourse = c.id;
@@ -588,7 +589,12 @@ function updateAuto(s, fresh) {
   // 진행 상황: n바퀴째 · k/N 지점, 막대는 정한 바퀴 전체(계속 반복이면 한 바퀴) 기준
   const course = activeCourse(), p = s && s.patrol;
   let text = '', ratio = 0;
-  if (running && p && course) {
+  if (running && pa.drive) {                                     // 시간 주행 코스: 지금 단계와 남은 시간
+    const steps = (course && course.drive) || [], total = steps.reduce((t, d) => t + d[1], 0) || 1;
+    const before = steps.slice(0, pa.drive.step).reduce((t, d) => t + d[1], 0);
+    ratio = (before + (steps[pa.drive.step] || [0, 0])[1] - pa.drive.left) / total;
+    text = `<b>${pa.drive.ratio > 0 ? '앞으로' : pa.drive.ratio < 0 ? '뒤로' : '멈춤'}</b> · ${pa.drive.left.toFixed(0)}초 남음`;
+  } else if (running && p && course) {
     const total = course.points.length, laps = pa.laps || 0;
     const done = (p.lap - 1) * total + p.index + (p.state === 'moving' ? 0 : 1);
     ratio = laps ? done / (laps * total) : ((p.index + (p.state === 'moving' ? 0 : 1)) / total);

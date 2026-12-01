@@ -37,8 +37,8 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Float32, Int32, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from security_patrol.app_logic import (ManualDrive, ObjectBoard, build_state, encode_map, guard_speed,
-                                       list_courses, scan_to_points, yaw_from_quaternion)
+from security_patrol.app_logic import (ManualDrive, ObjectBoard, build_state, drive_script_step, encode_map,
+                                       guard_speed, list_courses, scan_to_points, yaw_from_quaternion)
 from security_patrol.course_planner import plan_course
 from security_patrol.mode_runner import ModeRunner
 from security_patrol.patrol_runner import PatrolRunner
@@ -67,6 +67,7 @@ class AppServer(Node):
         self.blocked = None
         self.patrol_running = False
         self.exploring = False
+        self.script = None              # 시간 주행 코스: (시작 시각, 단계들, 코스 id)
 
         # 자동 순찰: 코스 파일을 찾을 폴더 (쉼표로 여러 개). 기본은 시뮬레이션이면 패키지 config,
         # 실제 로봇이면 저장소 밖 ~/maps_real (route_recorder 가 저장하는 곳)
@@ -228,6 +229,7 @@ class AppServer(Node):
             with self.drive_lock:                      # 바꾸는 동안 아무것도 로봇을 움직이지 않게
                 self.drive.stop('mode')
             self.runner.stop(wait=True)
+            self.end_script('모드 변경')
             # 탐사 모드에서 탐사 지도로 바꿀 때: 끄기 전 SLAM 기준 로봇 위치를 기억 (탐사 지도와 같은 좌표)
             from_explore = self.modes.snapshot()['mode'] == 'explore'
             last_pose = self.robot_pose
@@ -320,6 +322,14 @@ class AppServer(Node):
         with self.drive_lock:
             if self.drive.owner is not None:
                 self.drive.stop('patrol')
+        steps = next((c.get('drive') for c in self.courses if c['id'] == course), None)
+        if steps:
+            if self.runner.running() or self.script:
+                return self.notice(cid, '이미 순찰 중입니다')
+            self.script = (time.monotonic(), steps, course)
+            self.patrol, self.patrol_running = None, True
+            self.get_logger().info(f'시간 주행 코스 시작: {course} {steps}')
+            return
         result = self.runner.start(course, self.course_paths[course], laps, self.sim)
         if result == 'running':
             self.notice(cid, '이미 순찰 중입니다')
@@ -381,8 +391,20 @@ class AppServer(Node):
         self.web.send_to(cid, {'type': 'course_saved', 'id': os.path.splitext(os.path.basename(path))[0]})
         self.notice(cid, f"'{name}' 코스를 저장했습니다", 'ok')
 
+    def end_script(self, why):
+        """시간 주행 코스를 끝내고 0 속도를 보낸다 (정지 버튼·순찰 정지·모드 변경·다 돎)."""
+        with self.drive_lock:
+            if self.script is None:
+                return
+            self.script = None
+        for _ in range(3):
+            self.cmd_pub.publish(Twist())
+        self.get_logger().info(f'시간 주행 코스 끝 ({why})')
+
     def on_patrol_stop(self, cid):
-        if self.runner.running():
+        if self.script:
+            self.end_script('앱에서 멈춤')
+        elif self.runner.running():
             self.runner.stop()
             self.web.broadcast({'type': 'notice', 'level': 'ok', 'text': '순찰을 멈추는 중입니다 (이동 취소)'})
         elif self.count_publishers('patrol/status') > 0:
@@ -419,6 +441,8 @@ class AppServer(Node):
             else:
                 log.info(f'앱 #{cid} 명령 (아직 지원 안 함): {kind}')
             after = self.drive.owner
+        if kind == 'stop':
+            self.end_script('정지 버튼')
         if before != after:
             log.info(f'수동 주행 시작 (앱 #{after})' if after is not None
                      else f'수동 주행 정지 (앱 #{before}, {self.drive.reason})')
@@ -427,6 +451,17 @@ class AppServer(Node):
 
     def drive_tick(self):
         now = time.monotonic()
+        script = self.script
+        if script:
+            step = drive_script_step(script[1], now - script[0])
+            if step is None:
+                return self.end_script('다 돎')
+            points = self.scan_points(step=1) if now - self.scan_at < 1.0 else []
+            linear, self.blocked = guard_speed(step[1] * self.drive.max_linear, points, self.guard_gap)
+            cmd = Twist()
+            cmd.linear.x = float(linear)
+            self.cmd_pub.publish(cmd)
+            return
         with self.drive_lock:
             if (self.patrol_running or self.exploring) and self.drive.owner is not None:
                 self.drive.stop('patrol')
@@ -449,7 +484,8 @@ class AppServer(Node):
     def stop_robot(self):
         """노드를 끌 때: 수동 주행 중이었으면 0 속도를 보낸다."""
         with self.drive_lock:
-            moving = self.drive.owner is not None or self.drive.zero_left > 0
+            moving = self.drive.owner is not None or self.drive.zero_left > 0 or self.script is not None
+            self.script = None
             self.drive.stop('shutdown')
         if moving:
             try:
@@ -483,7 +519,8 @@ class AppServer(Node):
     def tick(self):
         # 순찰 노드가 살아 있는지: patrol/status 를 내는 쪽(patrol_node)이 있으면 순찰 중
         external = self.count_publishers('patrol/status') > 0 and not self.runner.running()
-        self.patrol_running = self.runner.running() or self.count_publishers('patrol/status') > 0
+        self.patrol_running = (self.runner.running() or self.script is not None
+                               or self.count_publishers('patrol/status') > 0)
         mode = self.mode_state()
         self.exploring = mode['exploring']
         self.send_initial_pose()
@@ -501,6 +538,11 @@ class AppServer(Node):
             manual = self.drive.snapshot()
         manual['blocked'] = self.blocked
         patrol_app = self.runner.snapshot()
+        script = self.script
+        if script:
+            step = drive_script_step(script[1], time.monotonic() - script[0])
+            patrol_app.update(running=True, course=script[2], laps=1,
+                              drive=step and {'step': step[0], 'ratio': step[1], 'left': round(step[2], 1)})
         patrol_app['owner'] = 'app' if patrol_app['running'] else 'external' if external else None
         self.web.broadcast(build_state(robot, points, self.battery, self.rssi, self.patrol,
                                        self.board.snapshot(now), localized, now,

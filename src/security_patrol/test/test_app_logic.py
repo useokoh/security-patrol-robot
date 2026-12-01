@@ -13,7 +13,7 @@ except ImportError:
     yaml = None
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'security_patrol'))
-from app_logic import (ManualDrive, ObjectBoard, build_state, encode_map, guard_speed,  # noqa: E402
+from app_logic import (ManualDrive, ObjectBoard, build_state, drive_script_step, encode_map, guard_speed,  # noqa: E402
                        list_courses, scan_to_points, yaw_from_quaternion)
 
 
@@ -123,6 +123,15 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(guard_speed(0.1, [[0.2, 0.0]], gap=0.0), (0.1, None))
 
 
+class DriveScriptTest(unittest.TestCase):
+
+    def test_drive_script_step(self):
+        steps = [[1.0, 10], [-1.0, 10]]
+        self.assertEqual(drive_script_step(steps, 0), (0, 1.0, 10))
+        self.assertEqual(drive_script_step(steps, 12), (1, -1.0, 8))
+        self.assertIsNone(drive_script_step(steps, 20))
+
+
 @unittest.skipIf(yaml is None, 'pyyaml 없음')
 class CourseTest(unittest.TestCase):
 
@@ -150,8 +159,16 @@ class CourseTest(unittest.TestCase):
     def test_real_package_course(self):
         here = os.path.join(os.path.dirname(__file__), '..', 'config')
         _, courses = list_courses([here])
-        self.assertEqual([c['id'] for c in courses], ['patrol_route'])
-        self.assertEqual(len(courses[0]['points']), 9)
+        self.assertEqual([c['id'] for c in courses], ['drive_test_course', 'patrol_route'])
+        self.assertEqual(courses[0]['drive'], [[1.0, 10.0], [-1.0, 10.0]])
+        self.assertEqual(len(courses[1]['points']), 9)
+
+    def test_drive_course_is_clamped(self):
+        a = tempfile.mkdtemp()
+        self.write(a, 'd.yaml', 'patrol:\n  drive:\n    - [3, 100]\n    - [-0.5, 2]\n')
+        _, courses = list_courses([a])
+        self.assertEqual(courses[0]['drive'], [[1.0, 60.0], [-0.5, 2.0]])
+        self.assertEqual(courses[0]['points'], [])
 
 
 if __name__ == '__main__':
